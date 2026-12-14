@@ -22,11 +22,17 @@ def extract_pdf(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if backend == "mineru":
+        kit_bin = shutil.which("mineru-kit")
+        if kit_bin:
+            cmd = [kit_bin, "parse", str(pdf_path), "-o", str(output_dir)]
+            subprocess.run(cmd, check=True)
+            return output_dir
+
         bin_path = shutil.which("mineru") or shutil.which("magic-pdf")
         if not bin_path:
             raise FileNotFoundError(
-                "MinerU CLI (`mineru` or `magic-pdf`) not found in PATH. "
-                "Install it on your GPU host via `pip install -U 'mineru[core]'` or `uv tool install 'mineru[core]'`."
+                "MinerU CLI (`mineru-kit`, `mineru`, or `magic-pdf`) not found in PATH. "
+                "Install it on your GPU host via `uv pip install -U 'mineru[all]'`."
             )
         if Path(bin_path).name == "mineru":
             out_md = output_dir / f"{pdf_path.stem}.md"

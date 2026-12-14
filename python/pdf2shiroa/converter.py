@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import shutil
@@ -64,6 +65,29 @@ def _copy_images(assets_root: Path, output_dir: Path) -> None:
             dest = output_dir / "images" / img.name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(img, dest)
+
+
+def _materialize_base64_images(md_text: str, output_dir: Path) -> str:
+    """Decode inline `data:image/...;base64,...` URIs into files under `output_dir/images/`."""
+    img_dir = output_dir / "images"
+    counter = 0
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal counter
+        ext = m.group(1).lower()
+        if ext == "jpeg":
+            ext = "jpg"
+        b64 = re.sub(r"\s+", "", m.group(2))
+        counter += 1
+        img_dir.mkdir(parents=True, exist_ok=True)
+        fname = f"inline-{counter:03d}.{ext}"
+        try:
+            (img_dir / fname).write_bytes(base64.b64decode(b64))
+            return f"(/images/{fname})"
+        except Exception:
+            return "(#)"
+
+    return re.sub(r"\(data:image/([a-zA-Z0-9+.-]+);base64,([^)]+)\)", _repl, md_text)
 
 
 def _rewrite_image_paths(typ_body: str) -> str:
@@ -132,6 +156,7 @@ def convert_extracted_md(
 
     pandoc_bin = find_pandoc()
     md_text = md_file.read_text(encoding="utf-8")
+    md_text = _materialize_base64_images(md_text, output_dir)
     chapters = split_markdown_into_chapters(md_text)
     if not chapters:
         raise ValueError(f"No content found in {md_file}")

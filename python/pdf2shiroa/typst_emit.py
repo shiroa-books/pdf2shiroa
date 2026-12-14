@@ -59,9 +59,9 @@ _GREEK_AND_SYMBOLS: list[tuple[str, str]] = [
     (r"\wedge", " and "),
     (r"\vee", " or "),
     (r"\cup", " union "),
-    (r"\cap", " sect "),
+    (r"\cap", " inter "),
     (r"\bigcup", " union.big "),
-    (r"\bigcap", " sect.big "),
+    (r"\bigcap", " inter.big "),
     (r"\sum", " sum "),
     (r"\prod", " product "),
     (r"\int", " integral "),
@@ -122,6 +122,13 @@ def _replace_brace_cmd(text: str, cmd: str, fmt) -> str:
     return "".join(out)
 
 
+def _replace_outside_quotes(text: str, old: str, new: str) -> str:
+    parts = text.split('"')
+    for idx in range(0, len(parts), 2):
+        parts[idx] = parts[idx].replace(old, new)
+    return '"'.join(parts)
+
+
 def _replace_frac(text: str) -> str:
     """Replace `\\frac{a}{b}` (with nested braces) with `frac(a, b)`."""
     needle = "\\frac{"
@@ -156,7 +163,9 @@ def _replace_frac(text: str) -> str:
                     depth -= 1
                 k += 1
             den = text[j : k - 1]
-            out.append(f"frac({latex_to_typst_math(num)}, {latex_to_typst_math(den)})")
+            num_t = _replace_outside_quotes(latex_to_typst_math(num), ",", '","')
+            den_t = _replace_outside_quotes(latex_to_typst_math(den), ",", '","')
+            out.append(f"frac({num_t}, {den_t})")
             i = k
         else:
             out.append(f"frac({latex_to_typst_math(num)}, ?)")
@@ -165,10 +174,10 @@ def _replace_frac(text: str) -> str:
 
 
 _TYPST_MATH_IDENTS = {
-    "frac", "sqrt", "cases", "bold", "cal", "frak", "bb", "upright", "op",
-    "overline", "hat", "tilde", "arrow", "NN", "ZZ", "QQ", "RR", "CC",
+    "frac", "sqrt", "cases", "bold", "italic", "cal", "frak", "bb", "upright", "sans", "mono", "op",
+    "overline", "underline", "hat", "tilde", "arrow", "NN", "ZZ", "QQ", "RR", "CC",
     "forall", "exists", "models", "tack", "times", "dot", "dots", "equiv",
-    "approx", "not", "and", "or", "union", "sect", "big", "sum", "product",
+    "approx", "not", "and", "or", "union", "inter", "big", "sum", "product",
     "integral", "diff", "nabla", "ast", "circle", "tiny", "plus", "minus",
     "in", "mid", "chevron", "parallel", "emptyset", "infinity", "bot", "top",
     "subset", "supset", "eq", "quad", "wide", "alt", "sin", "cos", "tan",
@@ -183,11 +192,41 @@ def _split_unknown_math_idents(text: str) -> str:
     parts = text.split('"')
     for idx in range(0, len(parts), 2):
         parts[idx] = re.sub(
-            r"\b([A-Za-z]{2,})\b",
+            r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]+)(?![A-Za-z0-9])",
             lambda m: m.group(1) if m.group(1) in _TYPST_MATH_IDENTS else " ".join(m.group(1)),
             parts[idx],
         )
     return '"'.join(parts)
+
+
+def _balance_parens(s: str) -> str:
+    """Ensure parentheses `(` and `)` are balanced so malformed OCR math cannot break Typst."""
+    depth = 0
+    out: list[str] = []
+    for ch in s:
+        if ch == "(":
+            depth += 1
+            out.append(ch)
+        elif ch == ")":
+            if depth > 0:
+                depth -= 1
+                out.append(ch)
+        else:
+            out.append(ch)
+    if depth > 0:
+        out.append(")" * depth)
+    return "".join(out)
+
+
+def _clean_math_str_arg(a: str) -> str:
+    return a.replace('"', "").replace(r"\_", "_").replace("\\", "")
+
+
+def _wrap_1arg(fn: str, a: str) -> str:
+    inner = _replace_outside_quotes(latex_to_typst_math(a), ",", '","').strip()
+    if not inner:
+        return ""
+    return f"{fn}({inner})"
 
 
 def latex_to_typst_math(s: str) -> str:
@@ -196,17 +235,42 @@ def latex_to_typst_math(s: str) -> str:
     if not text:
         return ""
 
-    # Handle environments like aligned, align*, cases
+    # Guard against degenerate OCR repetition loops (e.g. \mathtt{1} repeated 100x)
+    if len(text) > 1200:
+        text = text[:400] + " \\dots "
+
+    # Collapse spaces between LaTeX commands and opening brace (e.g. `\mathsf {x}` -> `\mathsf{x}`)
+    text = re.sub(r"\\([A-Za-z]+)\s+\{", r"\\\1{", text)
+    text = re.sub(r"\}\s+\{", "}{", text)
+
+    # Handle environments like aligned, align*, cases, array
     text = re.sub(r"\\begin\{cases\}(.*?)\\end\{cases\}", lambda m: "cases(" + re.sub(r"\\\\", ", ", m.group(1)).strip() + ")", text, flags=re.DOTALL)
-    text = re.sub(r"\\begin\{(?:aligned|align\*?|gather\*?)\}", "", text)
-    text = re.sub(r"\\end\{(?:aligned|align\*?|gather\*?)\}", "", text)
+    text = re.sub(r"\\begin\{array\}\{[^}]*\}", "", text)
+    text = re.sub(r"\\begin\{(?:aligned|align\*?|gather\*?|array)\}", "", text)
+    text = re.sub(r"\\end\{(?:aligned|align\*?|gather\*?|array)\}", "", text)
     text = re.sub(r"\\\\", " \\ ", text)
+    text = text.replace("&amp;", " & ").replace("&", " & ")
+
+    # Protect literal \{ \} before converting LaTeX grouping { } to Typst ( )
+    text = text.replace('"', "")
+    text = text.replace(r"\{", "__LBRACE__").replace(r"\}", "__RBRACE__")
+    text = text.replace(r"\$", "")
+    text = text.replace(r"\(", "(").replace(r"\)", ")")
 
     text = _replace_frac(text)
-    text = _replace_brace_cmd(text, "text", lambda a: f'"{a}"')
-    text = _replace_brace_cmd(text, "mathrm", lambda a: f'upright("{a}")')
-    text = _replace_brace_cmd(text, "operatorname", lambda a: f'op("{a}")')
-    text = _replace_brace_cmd(text, "mathbf", lambda a: f"bold({latex_to_typst_math(a)})")
+    text = _replace_brace_cmd(text, "text", lambda a: f'"{_clean_math_str_arg(a)}"')
+    text = _replace_brace_cmd(text, "textsf", lambda a: _wrap_1arg("sans", a))
+    text = _replace_brace_cmd(text, "texttt", lambda a: _wrap_1arg("mono", a))
+    text = _replace_brace_cmd(text, "textbf", lambda a: _wrap_1arg("bold", a))
+    text = _replace_brace_cmd(text, "textit", lambda a: _wrap_1arg("italic", a))
+    text = _replace_brace_cmd(text, "mathrm", lambda a: _wrap_1arg("upright", a))
+    text = _replace_brace_cmd(text, "mathsf", lambda a: _wrap_1arg("sans", a))
+    text = _replace_brace_cmd(text, "mathtt", lambda a: _wrap_1arg("mono", a))
+    text = _replace_brace_cmd(text, "operatorname", lambda a: f'op("{_clean_math_str_arg(a)}")')
+    text = _replace_brace_cmd(text, "underline", lambda a: _wrap_1arg("underline", a))
+    text = _replace_brace_cmd(text, "mathbf", lambda a: _wrap_1arg("bold", a))
+    text = _replace_brace_cmd(text, "boldsymbol", lambda a: _wrap_1arg("bold", a))
+    text = _replace_brace_cmd(text, "mathit", lambda a: latex_to_typst_math(a))
     text = _replace_brace_cmd(text, "mathcal", lambda a: f"cal({a})")
     text = re.sub(r"\\mathcal\s+([A-Za-z])", r"cal(\1)", text)
     text = _replace_brace_cmd(text, "mathfrak", lambda a: f"frak({a})")
@@ -219,16 +283,18 @@ def latex_to_typst_math(s: str) -> str:
     text = _replace_brace_cmd(text, "Bbb", lambda a: {"N": "NN", "Z": "ZZ", "Q": "QQ", "R": "RR", "C": "CC"}.get(a.strip(), f"bb({a})"))
     text = re.sub(r"\\Bbb\s+([A-Za-z])", lambda m: {"N": "NN", "Z": "ZZ", "Q": "QQ", "R": "RR", "C": "CC"}.get(m.group(1), f"bb({m.group(1)})"), text)
     text = re.sub(r"\\(?:[Bb]igg?)[lrm]?(?![A-Za-z])", "", text)
+    text = re.sub(r"\\(?:sf|tt|bf|it|rm)(?![A-Za-z])", "", text)
     text = _replace_brace_cmd(text, "sqrt", lambda a: f"sqrt({latex_to_typst_math(a)})")
-    text = _replace_brace_cmd(text, "overline", lambda a: f"overline({latex_to_typst_math(a)})")
-    text = _replace_brace_cmd(text, "bar", lambda a: f"overline({latex_to_typst_math(a)})")
-    text = _replace_brace_cmd(text, "hat", lambda a: f"hat({latex_to_typst_math(a)})")
-    text = _replace_brace_cmd(text, "tilde", lambda a: f"tilde({latex_to_typst_math(a)})")
-    text = _replace_brace_cmd(text, "vec", lambda a: f"arrow({latex_to_typst_math(a)})")
+    text = _replace_brace_cmd(text, "overline", lambda a: _wrap_1arg("overline", a))
+    text = _replace_brace_cmd(text, "bar", lambda a: _wrap_1arg("overline", a))
+    text = _replace_brace_cmd(text, "hat", lambda a: _wrap_1arg("hat", a))
+    text = _replace_brace_cmd(text, "tilde", lambda a: _wrap_1arg("tilde", a))
+    text = _replace_brace_cmd(text, "vec", lambda a: _wrap_1arg("arrow", a))
 
     text = text.replace(r"\left(", "(").replace(r"\right)", ")")
+    text = text.replace(r"\(", "(").replace(r"\)", ")")
     text = text.replace(r"\left[", "[").replace(r"\right]", "]")
-    text = text.replace(r"\left\{", "\\{").replace(r"\right\}", "\\}")
+    text = text.replace(r"\left\{", "__LBRACE__").replace(r"\right\}", "__RBRACE__")
     text = text.replace(r"\left|", "|").replace(r"\right|", "|")
     text = text.replace(r"\,", " ").replace(r"\;", " ").replace(r"\:", " ").replace(r"\!", "")
     text = text.replace(r"\quad", " quad ").replace(r"\qquad", " wide ")
@@ -246,9 +312,25 @@ def latex_to_typst_math(s: str) -> str:
     for fn in ("sin", "cos", "tan", "log", "ln", "exp", "lim", "sup", "inf", "max", "min", "det", "dim", "ker", "gcd"):
         text = re.sub(rf"\\{fn}\b", f" {fn} ", text)
 
-    # Collapse spaces cleanly
+    text = re.sub(r"\\prime(?![A-Za-z])", "'", text)
+    # Fallback: strip backslash from any remaining unknown LaTeX command so Typst won't choke on `\cmd`
+    text = re.sub(r"\\([A-Za-z]+)", r" \1 ", text)
+
+    # Convert remaining LaTeX grouping `{` / `}` to Typst `( )`, then restore literal `\{ \}`
+    text = text.replace("{", "(").replace("}", ")")
+    text = text.replace("__LBRACE__", r" \{ ").replace("__RBRACE__", r" \} ")
+
+    # Collapse spaces cleanly and never end with a bare backslash (which would escape closing `$`)
+    text = text.replace(r"\(", "(").replace(r"\)", ")")
     text = _split_unknown_math_idents(text)
+    text = _balance_parens(text)
+    # Prevent `//` or `/ /` from starting a Typst line comment or empty fraction (outside quotes)
+    parts = text.split('"')
+    for idx in range(0, len(parts), 2):
+        parts[idx] = re.sub(r"/\s*/", '"//"', parts[idx])
+    text = '"'.join(parts)
     text = re.sub(r"[ \t]+", " ", text).strip()
+    text = text.rstrip("\\").strip()
     return text
 
 

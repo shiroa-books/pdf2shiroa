@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$")
+_CHAPTER_LABEL_RE = re.compile(r"^#{1,2}\s+(?:Chapter\s+(\d+)|第\s*(\d+)\s*章)\s*$", re.IGNORECASE)
+_ANY_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 _TOC_TITLES = {"contents", "table of contents", "目录", "目 录"}
 
@@ -30,6 +32,63 @@ def _is_toc_section(title: str) -> bool:
     return title.strip().lower() in _TOC_TITLES
 
 
+def _normalize_chapter_headings(md_text: str) -> str:
+    """
+    Normalize `## Chapter N` + `## Title` pairs (common in LaTeX PDFs) into `# N. Title`,
+    and strip `## Contents` / `## 目录` TOC blocks.
+    """
+    lines = md_text.splitlines()
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    in_fence = False
+    skip_toc = False
+
+    while i < n:
+        line = lines[i]
+        stripped = line.lstrip()
+        if _FENCE_RE.match(stripped):
+            in_fence = not in_fence
+            if not skip_toc:
+                out.append(line)
+            i += 1
+            continue
+
+        if not in_fence:
+            m_h = _ANY_HEADING_RE.match(line)
+            if m_h:
+                h_title = m_h.group(2).strip()
+                if skip_toc:
+                    skip_toc = False
+                if _is_toc_section(h_title):
+                    skip_toc = True
+                    i += 1
+                    continue
+
+            m_ch = _CHAPTER_LABEL_RE.match(line)
+            if m_ch:
+                num = m_ch.group(1) or m_ch.group(2)
+                j = i + 1
+                while j < n and not lines[j].strip():
+                    j += 1
+                if j < n:
+                    m_next = _ANY_HEADING_RE.match(lines[j])
+                    if m_next:
+                        next_title = m_next.group(2).strip()
+                        if not re.match(r"^\d+\.", next_title):
+                            out.append(f"# {num}. {next_title}")
+                        else:
+                            out.append(f"# {next_title}")
+                        i = j + 1
+                        continue
+
+        if not skip_toc:
+            out.append(line)
+        i += 1
+
+    return "\n".join(out)
+
+
 def split_markdown_into_chapters(
     md_text: str,
     fallback_title: str = "Introduction",
@@ -39,6 +98,8 @@ def split_markdown_into_chapters(
     Split a full-book Markdown string (e.g. from MinerU or Marker) at top-level `# ` headings.
     Respects code fences so `#` comments inside code blocks are never treated as headings.
     """
+    if drop_toc:
+        md_text = _normalize_chapter_headings(md_text)
     lines = md_text.splitlines()
     raw_sections: list[tuple[str, list[str], bool]] = []
     cur_title: str | None = None
