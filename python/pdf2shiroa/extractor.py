@@ -28,9 +28,13 @@ def extract_pdf(
                 "MinerU CLI (`mineru` or `magic-pdf`) not found in PATH. "
                 "Install it on your GPU host via `pip install -U 'mineru[core]'` or `uv tool install 'mineru[core]'`."
             )
-        cmd = [bin_path, "-p", str(pdf_path), "-o", str(output_dir), "-b", "pipeline"]
-        if lang:
-            cmd.extend(["-l", lang])
+        if Path(bin_path).name == "mineru":
+            out_md = output_dir / f"{pdf_path.stem}.md"
+            cmd = [bin_path, "parse", str(pdf_path), "-p", "all", "-o", str(out_md), "--wait", "600"]
+        else:
+            cmd = [bin_path, "-p", str(pdf_path), "-o", str(output_dir), "-b", "pipeline"]
+            if lang:
+                cmd.extend(["-l", lang])
         subprocess.run(cmd, check=True)
         return output_dir
 
