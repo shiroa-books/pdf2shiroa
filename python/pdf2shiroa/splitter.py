@@ -9,6 +9,8 @@ from pathlib import Path
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$")
 _CHAPTER_LABEL_RE = re.compile(r"^#{1,2}\s+(?:Chapter\s+(\d+)|第\s*(\d+)\s*章)\s*$", re.IGNORECASE)
 _ANY_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+_SEC_NUM_RE = re.compile(r"^(\d+)\.1(?:\.|\s)")
+_FRONT_TITLES = {"preface", "前言", "序", "序言"}
 _FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 _TOC_TITLES = {"contents", "table of contents", "目录", "目 录"}
 
@@ -85,6 +87,33 @@ def _normalize_chapter_headings(md_text: str) -> str:
         if not skip_toc:
             out.append(line)
         i += 1
+
+    # Second pass: promote `## Title` -> `# N. Title` when followed by `## N.1 ...` (and `## 前言` -> `# 前言`)
+    heading_indices: list[tuple[int, int, str]] = []
+    in_fence = False
+    for idx, line in enumerate(out):
+        if _FENCE_RE.match(line.lstrip()):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            m_h = _ANY_HEADING_RE.match(line)
+            if m_h:
+                heading_indices.append((idx, len(m_h.group(1)), m_h.group(2).strip()))
+
+    seen_chaps: set[str] = set()
+    for pos, (line_idx, lvl, title) in enumerate(heading_indices):
+        if lvl == 2 and title.lower() in _FRONT_TITLES:
+            out[line_idx] = f"# {title}"
+        elif lvl == 2 and pos + 1 < len(heading_indices):
+            _, next_lvl, next_title = heading_indices[pos + 1]
+            m_sec = _SEC_NUM_RE.match(next_title)
+            if next_lvl == 2 and m_sec and m_sec.group(1) not in seen_chaps:
+                cnum = m_sec.group(1)
+                seen_chaps.add(cnum)
+                if not re.match(rf"^{cnum}(?:\.|\s)", title):
+                    out[line_idx] = f"# {cnum}. {title}"
+                else:
+                    out[line_idx] = f"# {title}"
 
     return "\n".join(out)
 

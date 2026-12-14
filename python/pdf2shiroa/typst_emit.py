@@ -10,7 +10,7 @@ def slugify(name: str) -> str:
     s = re.sub(r"[^a-z0-9-]+", "-", s)
     return re.sub(r"-+", "-", s).strip("-") or "section"
 
-_TYPST_TEXT_ESCAPE_RE = re.compile(r"([\\#$*_`@<>[\]/])")
+_TYPST_TEXT_ESCAPE_RE = re.compile(r"([\\#$*_`@<>[\]/()])")
 
 _GREEK_AND_SYMBOLS: list[tuple[str, str]] = [
     (r"\Longleftrightarrow", " <==> "),
@@ -73,7 +73,7 @@ _GREEK_AND_SYMBOLS: list[tuple[str, str]] = [
     (r"\mp", " minus.plus "),
     (r"\to", " -> "),
     (r"\in", " in "),
-    (r"\mid", " mid "),
+    (r"\mid", " | "),
     (r"\langle", " chevron.l "),
     (r"\rangle", " chevron.r "),
     (r"\varepsilon", " epsilon "),
@@ -123,10 +123,32 @@ def _replace_brace_cmd(text: str, cmd: str, fmt) -> str:
 
 
 def _replace_outside_quotes(text: str, old: str, new: str) -> str:
-    parts = text.split('"')
-    for idx in range(0, len(parts), 2):
-        parts[idx] = parts[idx].replace(old, new)
-    return '"'.join(parts)
+    """Replace `old` with `new` only outside quotes and at parenthesis depth 0."""
+    out: list[str] = []
+    in_quote = False
+    depth = 0
+    i = 0
+    n = len(text)
+    olen = len(old)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            in_quote = not in_quote
+            out.append(ch)
+            i += 1
+            continue
+        if not in_quote:
+            if ch in "([":
+                depth += 1
+            elif ch in ")]" and depth > 0:
+                depth -= 1
+            if depth == 0 and text.startswith(old, i):
+                out.append(new)
+                i += olen
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _replace_frac(text: str) -> str:
@@ -163,8 +185,8 @@ def _replace_frac(text: str) -> str:
                     depth -= 1
                 k += 1
             den = text[j : k - 1]
-            num_t = _replace_outside_quotes(latex_to_typst_math(num), ",", '","')
-            den_t = _replace_outside_quotes(latex_to_typst_math(den), ",", '","')
+            num_t = _replace_outside_quotes(latex_to_typst_math(num, _top=False), ",", '","')
+            den_t = _replace_outside_quotes(latex_to_typst_math(den, _top=False), ",", '","')
             out.append(f"frac({num_t}, {den_t})")
             i = k
         else:
@@ -175,27 +197,29 @@ def _replace_frac(text: str) -> str:
 
 _TYPST_MATH_IDENTS = {
     "frac", "sqrt", "cases", "bold", "italic", "cal", "frak", "bb", "upright", "sans", "mono", "op",
-    "overline", "underline", "hat", "tilde", "arrow", "NN", "ZZ", "QQ", "RR", "CC",
+    "overline", "underline", "overbrace", "underbrace", "hat", "tilde", "arrow", "NN", "ZZ", "QQ", "RR", "CC",
     "forall", "exists", "models", "tack", "times", "dot", "dots", "equiv",
     "approx", "not", "and", "or", "union", "inter", "big", "sum", "product",
     "integral", "diff", "nabla", "ast", "circle", "tiny", "plus", "minus",
     "in", "mid", "chevron", "parallel", "emptyset", "infinity", "bot", "top",
     "subset", "supset", "eq", "quad", "wide", "alt", "sin", "cos", "tan",
     "log", "ln", "exp", "lim", "sup", "inf", "max", "min", "det", "dim",
-    "ker", "gcd", "mod", "deg", "abs", "norm", "iff", "implies",
+    "ker", "gcd", "mod", "deg", "iff", "implies",
     *{g for g in _GREEK_NAMES},
 }
 
 
 def _split_unknown_math_idents(text: str) -> str:
-    """Split unknown multi-letter identifiers like `PQ` into `P Q` outside quotes."""
+    """Split unknown multi-letter identifiers like `PQ` into `P Q` and quote CJK runs outside quotes."""
     parts = text.split('"')
     for idx in range(0, len(parts), 2):
-        parts[idx] = re.sub(
+        seg = re.sub(
             r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]+)(?![A-Za-z0-9])",
             lambda m: m.group(1) if m.group(1) in _TYPST_MATH_IDENTS else " ".join(m.group(1)),
             parts[idx],
         )
+        seg = re.sub(r"([\u4e00-\u9fff]+)", r' "\1" ', seg)
+        parts[idx] = seg
     return '"'.join(parts)
 
 
@@ -223,13 +247,14 @@ def _clean_math_str_arg(a: str) -> str:
 
 
 def _wrap_1arg(fn: str, a: str) -> str:
-    inner = _replace_outside_quotes(latex_to_typst_math(a), ",", '","').strip()
+    inner = _replace_outside_quotes(latex_to_typst_math(a, _top=False), ",", '","')
+    inner = _replace_outside_quotes(inner, ";", '";"').strip()
     if not inner:
         return ""
     return f"{fn}({inner})"
 
 
-def latex_to_typst_math(s: str) -> str:
+def latex_to_typst_math(s: str, _top: bool = True) -> str:
     """Convert common LaTeX math expressions to Typst math syntax."""
     text = s.strip()
     if not text:
@@ -249,11 +274,15 @@ def latex_to_typst_math(s: str) -> str:
     text = re.sub(r"\\begin\{(?:aligned|align\*?|gather\*?|array)\}", "", text)
     text = re.sub(r"\\end\{(?:aligned|align\*?|gather\*?|array)\}", "", text)
     text = re.sub(r"\\\\", " \\ ", text)
-    text = text.replace("&amp;", " & ").replace("&", " & ")
+    text = text.replace("&amp;", " & ").replace("&gt;", " > ").replace("&lt;", " < ")
+    text = text.replace("&", " & ")
 
     # Protect literal \{ \} before converting LaTeX grouping { } to Typst ( )
-    text = text.replace('"', "")
-    text = text.replace(r"\{", "__LBRACE__").replace(r"\}", "__RBRACE__")
+    if _top:
+        text = text.replace('"', "")
+    text = text.replace("\ufffd", "")
+    text = text.replace(r"\_", ' "_" ')
+    text = text.replace(r"\{", "\ue000").replace(r"\}", "\ue001")
     text = text.replace(r"\$", "")
     text = text.replace(r"\(", "(").replace(r"\)", ")")
 
@@ -294,9 +323,9 @@ def latex_to_typst_math(s: str) -> str:
     text = text.replace(r"\left(", "(").replace(r"\right)", ")")
     text = text.replace(r"\(", "(").replace(r"\)", ")")
     text = text.replace(r"\left[", "[").replace(r"\right]", "]")
-    text = text.replace(r"\left\{", "__LBRACE__").replace(r"\right\}", "__RBRACE__")
+    text = text.replace(r"\left\{", "\ue000").replace(r"\right\}", "\ue001")
     text = text.replace(r"\left|", "|").replace(r"\right|", "|")
-    text = text.replace(r"\,", " ").replace(r"\;", " ").replace(r"\:", " ").replace(r"\!", "")
+    text = text.replace(r"\,", " ").replace(r"\;", " ").replace(r"\:", " ").replace(r"\!", "").replace(r"\ ", " ")
     text = text.replace(r"\quad", " quad ").replace(r"\qquad", " wide ")
 
     for cmd, rep in _GREEK_AND_SYMBOLS:
@@ -318,16 +347,22 @@ def latex_to_typst_math(s: str) -> str:
 
     # Convert remaining LaTeX grouping `{` / `}` to Typst `( )`, then restore literal `\{ \}`
     text = text.replace("{", "(").replace("}", ")")
-    text = text.replace("__LBRACE__", r" \{ ").replace("__RBRACE__", r" \} ")
+    text = text.replace("\ue000", r" \{ ").replace("\ue001", r" \} ")
 
     # Collapse spaces cleanly and never end with a bare backslash (which would escape closing `$`)
     text = text.replace(r"\(", "(").replace(r"\)", ")")
     text = _split_unknown_math_idents(text)
     text = _balance_parens(text)
-    # Prevent `//` or `/ /` from starting a Typst line comment or empty fraction (outside quotes)
+    # Prevent bare `_` without base/script from causing `unexpected underscore`
     parts = text.split('"')
     for idx in range(0, len(parts), 2):
+        parts[idx] = re.sub(r"(?<![A-Za-z0-9)\]}])_(?!\s*\()|_(?=[\s)\]}]|$)(?!\s*\()", ' "_" ', parts[idx])
         parts[idx] = re.sub(r"/\s*/", '"//"', parts[idx])
+    text = '"'.join(parts)
+    # Prevent `::` from breaking Typst math (e.g. `x::xs`)
+    parts = text.split('"')
+    for idx in range(0, len(parts), 2):
+        parts[idx] = parts[idx].replace("::", ' "::" ')
     text = '"'.join(parts)
     text = re.sub(r"[ \t]+", " ", text).strip()
     text = text.rstrip("\\").strip()
@@ -522,15 +557,15 @@ class TypstEmitter:
         if t == "LineBreak":
             return " \\\n"
         if t == "Emph":
-            return f"_{self._emit_inlines(c)}_"
+            return f"#[#emph[{self._emit_inlines(c)}]]"
         if t == "Strong":
-            return f"*{self._emit_inlines(c)}*"
+            return f"#[#strong[{self._emit_inlines(c)}]]"
         if t == "Strikeout":
-            return f"#strike[{self._emit_inlines(c)}]"
+            return f"#[#strike[{self._emit_inlines(c)}]]"
         if t == "Superscript":
-            return f"#super[{self._emit_inlines(c)}]"
+            return f"#[#super[{self._emit_inlines(c)}]]"
         if t == "Subscript":
-            return f"#sub[{self._emit_inlines(c)}]"
+            return f"#[#sub[{self._emit_inlines(c)}]]"
         if t == "SmallCaps":
             return self._emit_inlines(c)
         if t == "Quoted":
