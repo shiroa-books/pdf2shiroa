@@ -21,6 +21,12 @@ def main(argv: list[str] | None = None) -> int:
     p_ext.add_argument("-o", "--output", type=Path, required=True, help="Output extraction directory")
     p_ext.add_argument("--backend", choices=["mineru", "marker"], default="mineru")
     p_ext.add_argument("--lang", type=str, default=None, help="Optional language hint for MinerU (e.g. en, ch)")
+    p_ext.add_argument(
+        "--tier",
+        choices=["flash", "basic", "standard", "advanced"],
+        default="standard",
+        help="MinerU parse tier (default: standard)",
+    )
 
     p_conv = sub.add_parser("convert", help="Convert extracted Markdown directory/file into a Shiroa book")
     p_conv.add_argument("input_path", type=Path, help="Extracted MinerU/Marker directory or .md file")
@@ -35,13 +41,19 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--work-dir", type=Path, default=None, help="Intermediate extraction directory")
     p_build.add_argument("--backend", choices=["mineru", "marker"], default="mineru")
     p_build.add_argument("--lang", type=str, default=None)
+    p_build.add_argument(
+        "--tier",
+        choices=["flash", "basic", "standard", "advanced"],
+        default="standard",
+        help="MinerU parse tier (default: standard)",
+    )
     p_build.add_argument("--title", type=str, default=None)
     p_build.add_argument("--author", action="append", default=[])
     p_build.add_argument("--repo", type=str, default=None)
 
     args = parser.parse_args(argv)
     if args.command == "extract":
-        extract_pdf(args.pdf_path, args.output, backend=args.backend, lang=args.lang)
+        extract_pdf(args.pdf_path, args.output, backend=args.backend, lang=args.lang, tier=args.tier)
         return 0
     if args.command == "convert":
         convert_extracted_md(
@@ -54,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "build":
         work_dir = args.work_dir or (args.output.parent / f".{args.output.name}-extracted")
-        extract_pdf(args.pdf_path, work_dir, backend=args.backend, lang=args.lang)
+        extract_pdf(args.pdf_path, work_dir, backend=args.backend, lang=args.lang, tier=args.tier)
         convert_extracted_md(
             work_dir,
             args.output,

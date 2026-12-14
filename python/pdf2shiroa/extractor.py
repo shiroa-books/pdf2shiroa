@@ -12,9 +12,10 @@ def extract_pdf(
     output_dir: Path,
     backend: str = "mineru",
     lang: str | None = None,
+    tier: str = "standard",
 ) -> Path:
     """
-    Extract `pdf_path` into `output_dir` using `mineru` (pipeline mode) or `marker`.
+    Extract `pdf_path` into `output_dir` using `mineru` (`mineru-kit parse`) or `marker`.
     Returns the directory containing the extracted Markdown and `images/`.
     """
     pdf_path = pdf_path.resolve()
@@ -25,6 +26,8 @@ def extract_pdf(
         kit_bin = shutil.which("mineru-kit")
         if kit_bin:
             cmd = [kit_bin, "parse", str(pdf_path), "-o", str(output_dir)]
+            if tier:
+                cmd.extend(["--tier", tier])
             subprocess.run(cmd, check=True)
             return output_dir
 

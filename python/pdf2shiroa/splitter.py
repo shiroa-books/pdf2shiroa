@@ -102,9 +102,9 @@ def _normalize_chapter_headings(md_text: str) -> str:
 
     seen_chaps: set[str] = set()
     for pos, (line_idx, lvl, title) in enumerate(heading_indices):
-        if lvl == 2 and title.lower() in _FRONT_TITLES:
+        if lvl in (1, 2) and title.lower() in _FRONT_TITLES:
             out[line_idx] = f"# {title}"
-        elif lvl == 2 and pos + 1 < len(heading_indices):
+        elif lvl in (1, 2) and pos + 1 < len(heading_indices):
             _, next_lvl, next_title = heading_indices[pos + 1]
             m_sec = _SEC_NUM_RE.match(next_title)
             if next_lvl == 2 and m_sec and m_sec.group(1) not in seen_chaps:

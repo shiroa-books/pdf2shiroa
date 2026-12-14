@@ -200,7 +200,7 @@ _TYPST_MATH_IDENTS = {
     "overline", "underline", "overbrace", "underbrace", "hat", "tilde", "arrow", "NN", "ZZ", "QQ", "RR", "CC",
     "forall", "exists", "models", "tack", "times", "dot", "dots", "equiv",
     "approx", "not", "and", "or", "union", "inter", "big", "sum", "product",
-    "integral", "diff", "nabla", "ast", "circle", "tiny", "plus", "minus",
+    "integral", "nabla", "ast", "circle", "tiny", "plus", "minus",
     "in", "mid", "chevron", "parallel", "emptyset", "infinity", "bot", "top",
     "subset", "supset", "eq", "quad", "wide", "alt", "sin", "cos", "tan",
     "log", "ln", "exp", "lim", "sup", "inf", "max", "min", "det", "dim",
@@ -224,14 +224,18 @@ def _split_unknown_math_idents(text: str) -> str:
 
 
 def _balance_parens(s: str) -> str:
-    """Ensure parentheses `(` and `)` are balanced so malformed OCR math cannot break Typst."""
+    """Ensure parentheses `(` and `)` outside string literals are balanced."""
     depth = 0
+    in_quote = False
     out: list[str] = []
     for ch in s:
-        if ch == "(":
+        if ch == '"':
+            in_quote = not in_quote
+            out.append(ch)
+        elif not in_quote and ch == "(":
             depth += 1
             out.append(ch)
-        elif ch == ")":
+        elif not in_quote and ch == ")":
             if depth > 0:
                 depth -= 1
                 out.append(ch)
@@ -243,7 +247,7 @@ def _balance_parens(s: str) -> str:
 
 
 def _clean_math_str_arg(a: str) -> str:
-    return a.replace('"', "").replace(r"\_", "_").replace("\\", "")
+    return a.replace('"', "").replace(r"\_", "_").replace("\\", "").replace("~", " ")
 
 
 def _wrap_1arg(fn: str, a: str) -> str:
@@ -268,21 +272,30 @@ def latex_to_typst_math(s: str, _top: bool = True) -> str:
     text = re.sub(r"\\([A-Za-z]+)\s+\{", r"\\\1{", text)
     text = re.sub(r"\}\s+\{", "}{", text)
 
-    # Handle environments like aligned, align*, cases, array
+    # Handle environments like aligned, align*, cases, array (including \left\{ \begin{array}...\right.)
+    text = re.sub(
+        r"\\left\s*\\\{\s*\\begin\{(?:array|aligned)\}(?:\{[^}]*\})?(.*?)\\end\{(?:array|aligned)\}\s*\\right\s*\.",
+        lambda m: "cases(" + re.sub(r"\\\\", ", ", m.group(1)).strip() + ")",
+        text,
+        flags=re.DOTALL,
+    )
     text = re.sub(r"\\begin\{cases\}(.*?)\\end\{cases\}", lambda m: "cases(" + re.sub(r"\\\\", ", ", m.group(1)).strip() + ")", text, flags=re.DOTALL)
     text = re.sub(r"\\begin\{array\}\{[^}]*\}", "", text)
     text = re.sub(r"\\begin\{(?:aligned|align\*?|gather\*?|array)\}", "", text)
     text = re.sub(r"\\end\{(?:aligned|align\*?|gather\*?|array)\}", "", text)
-    text = re.sub(r"\\\\", " \\ ", text)
+    text = re.sub(r"\\\\", "\ue002", text)
     text = text.replace("&amp;", " & ").replace("&gt;", " > ").replace("&lt;", " < ")
     text = text.replace("&", " & ")
 
-    # Protect literal \{ \} before converting LaTeX grouping { } to Typst ( )
+    # Protect literal \{ \} (and \left\{ \right\}) before converting LaTeX grouping { } to Typst ( )
     if _top:
         text = text.replace('"', "")
     text = text.replace("\ufffd", "")
     text = text.replace(r"\_", ' "_" ')
+    text = text.replace(r"\left\{", "\ue000").replace(r"\right\}", "\ue001")
+    text = re.sub(r"\\(?:left|right)\s*\.", "", text)
     text = text.replace(r"\{", "\ue000").replace(r"\}", "\ue001")
+    text = text.replace("~", " ")
     text = text.replace(r"\$", "")
     text = text.replace(r"\(", "(").replace(r"\)", ")")
 
@@ -347,7 +360,7 @@ def latex_to_typst_math(s: str, _top: bool = True) -> str:
 
     # Convert remaining LaTeX grouping `{` / `}` to Typst `( )`, then restore literal `\{ \}`
     text = text.replace("{", "(").replace("}", ")")
-    text = text.replace("\ue000", r" \{ ").replace("\ue001", r" \} ")
+    text = text.replace("\ue000", r" \{ ").replace("\ue001", r" \} ").replace("\ue002", " \\ ")
 
     # Collapse spaces cleanly and never end with a bare backslash (which would escape closing `$`)
     text = text.replace(r"\(", "(").replace(r"\)", ")")
@@ -364,7 +377,10 @@ def latex_to_typst_math(s: str, _top: bool = True) -> str:
     for idx in range(0, len(parts), 2):
         parts[idx] = parts[idx].replace("::", ' "::" ')
     text = '"'.join(parts)
+    text = _replace_outside_quotes(text, ";", '";"')
     text = re.sub(r"[ \t]+", " ", text).strip()
+    if text.startswith(("^", "_")):
+        text = '""' + text
     text = text.rstrip("\\").strip()
     return text
 
